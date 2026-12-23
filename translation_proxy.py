@@ -163,6 +163,12 @@ def _put_text_cache(src, tgt, text, translated):
             _text_cache.popitem(last=False)
 
 
+def _is_empty_or_unchanged(res, text) -> bool:
+    """True when a translator produced no usable output for a cross-language pair."""
+    out = (res or "").strip()
+    return not out or out == (text or "").strip()
+
+
 def translate_with_meta(text, src, tgt):
     """Translate text and return (translated_text, backend_name, cache_hit). Never raises."""
     global _pivot_logged
@@ -198,18 +204,47 @@ def translate_with_meta(text, src, tgt):
             else:
                 model, backend_used = _get_model(src, tgt, target_backend="onnx")
                 res = model.translate(text, src_iso=src, tgt_iso=tgt)
+            # A backend can load and run without raising yet still return empty or
+            # unchanged text (seen with indictrans2-en-indic-1B).  Never let that
+            # silently become the untranslated source: retry with the other backend.
+            if src != tgt and _is_empty_or_unchanged(res, text):
+                alt = "onnx" if backend_used.startswith("torch1b") else "torch1b"
+                log.warning(
+                    f"Translator ({backend_used}) returned empty/unchanged output for {src}->{tgt}; retrying with {alt}."
+                )
+                try:
+                    alt_model, _ = _get_model(src, tgt, target_backend=alt)
+                    alt_res = alt_model.translate(text, src_iso=src, tgt_iso=tgt)
+                    if not _is_empty_or_unchanged(alt_res, text):
+                        res = alt_res
+                        backend_used = f"{alt}_fallback"
+                    else:
+                        log.warning(f"{alt} also returned empty/unchanged output for {src}->{tgt}.")
+                except Exception as alt_exc:
+                    log.warning(f"{alt} retry failed for {src}->{tgt}: {alt_exc}")
         except Exception as exc:
-            log.warning(f"Translator ({backend_used}) error for sentence '{text[:40]}...': {exc}. Falling back to ONNX.")
+            alt = "onnx" if TRANSLATOR_BACKEND == "torch1b" else "torch1b"
+            log.warning(
+                f"Translator ({backend_used}) error for sentence '{text[:40]}...': {exc}. Falling back to {alt}."
+            )
             try:
-                model, _ = _get_model(src, tgt, target_backend="onnx")
+                model, _ = _get_model(src, tgt, target_backend=alt)
                 res = model.translate(text, src_iso=src, tgt_iso=tgt)
-                backend_used = "onnx_fallback"
-            except Exception as onnx_exc:
-                log.error(f"ONNX fallback also failed: {onnx_exc}", exc_info=True)
-                return text, f"failed: gpu={exc}; onnx={onnx_exc}", False
+                backend_used = f"{alt}_fallback"
+            except Exception as alt_exc:
+                log.error(f"{alt} fallback also failed: {alt_exc}", exc_info=True)
+                return text, f"failed: {backend_used}={exc}; {alt}={alt_exc}", False
 
     out = (res or "").strip() or text
-    _put_text_cache(src, tgt, text, out)
+    if src != tgt and _is_empty_or_unchanged(out, text):
+        # Do NOT cache this: a transient backend failure would otherwise pin the
+        # untranslated source text for the rest of the session.
+        log.warning(
+            f"No translation produced for {src}->{tgt} (backend={backend_used}); "
+            f"showing source text: {text[:60]!r}"
+        )
+    else:
+        _put_text_cache(src, tgt, text, out)
     return out, backend_used, False
 
 
@@ -354,7 +389,7 @@ async def translate_worker(client, state, q):
         out = src_text
         backend_used = "none"
         cache_hit = False
-        if src_text and not src_text.startswith("Server model load failed"):
+        if src_text and not src_text.startswith(("Server model load failed", "⚠️ ASR error:")):
             t0 = time.perf_counter()
             try:
                 out, backend_used, cache_hit = await loop.run_in_executor(
