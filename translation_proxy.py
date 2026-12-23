@@ -14,6 +14,7 @@ import gc
 import json
 import logging
 import os
+import re
 import sys
 import threading
 import time
@@ -169,6 +170,34 @@ def _is_empty_or_unchanged(res, text) -> bool:
     return not out or out == (text or "").strip()
 
 
+# Target-script detectors: a real translation is written in the target script.
+_TARGET_SCRIPT_RE = {
+    "hi": re.compile("[ऀ-ॿ]"),  # Devanagari
+    "kn": re.compile("[ಀ-೿]"),  # Kannada
+}
+
+
+def _is_suspicious_output(text, res, tgt=None) -> bool:
+    """True when a cross-language result must not be trusted.
+
+    Covers the failure modes actually observed against the indictrans2-* models:
+      * empty output, or the source sentence echoed back unchanged
+      * degenerate output -- a constant one-word answer for every input
+      * output left in the source script instead of the target script
+    """
+    if _is_empty_or_unchanged(res, text):
+        return True
+    out = (res or "").strip()
+    if tgt in _TARGET_SCRIPT_RE and not _TARGET_SCRIPT_RE[tgt].search(out):
+        return True
+    if tgt == "en" and not re.search(r"[A-Za-z]", out):
+        return True
+    # A >= 4 word source sentence collapsing to a single token is never a translation.
+    if len((text or "").split()) >= 4 and len(out.split()) <= 1:
+        return True
+    return False
+
+
 def translate_with_meta(text, src, tgt):
     """Translate text and return (translated_text, backend_name, cache_hit). Never raises."""
     global _pivot_logged
@@ -207,19 +236,20 @@ def translate_with_meta(text, src, tgt):
             # A backend can load and run without raising yet still return empty or
             # unchanged text (seen with indictrans2-en-indic-1B).  Never let that
             # silently become the untranslated source: retry with the other backend.
-            if src != tgt and _is_empty_or_unchanged(res, text):
+            if src != tgt and _is_suspicious_output(text, res, tgt):
                 alt = "onnx" if backend_used.startswith("torch1b") else "torch1b"
                 log.warning(
-                    f"Translator ({backend_used}) returned empty/unchanged output for {src}->{tgt}; retrying with {alt}."
+                    f"Translator ({backend_used}) returned suspicious output for {src}->{tgt} "
+                    f"({res!r}); retrying with {alt}."
                 )
                 try:
                     alt_model, _ = _get_model(src, tgt, target_backend=alt)
                     alt_res = alt_model.translate(text, src_iso=src, tgt_iso=tgt)
-                    if not _is_empty_or_unchanged(alt_res, text):
+                    if not _is_suspicious_output(text, alt_res, tgt):
                         res = alt_res
                         backend_used = f"{alt}_fallback"
                     else:
-                        log.warning(f"{alt} also returned empty/unchanged output for {src}->{tgt}.")
+                        log.warning(f"{alt} also returned suspicious output for {src}->{tgt}: {alt_res!r}")
                 except Exception as alt_exc:
                     log.warning(f"{alt} retry failed for {src}->{tgt}: {alt_exc}")
         except Exception as exc:
@@ -236,13 +266,14 @@ def translate_with_meta(text, src, tgt):
                 return text, f"failed: {backend_used}={exc}; {alt}={alt_exc}", False
 
     out = (res or "").strip() or text
-    if src != tgt and _is_empty_or_unchanged(out, text):
-        # Do NOT cache this: a transient backend failure would otherwise pin the
-        # untranslated source text for the rest of the session.
-        log.warning(
-            f"No translation produced for {src}->{tgt} (backend={backend_used}); "
-            f"showing source text: {text[:60]!r}"
+    if src != tgt and _is_suspicious_output(text, out, tgt):
+        # Do NOT cache this: a transient backend failure would otherwise pin a
+        # bogus translation for the rest of the session.
+        log.error(
+            f"No trustworthy translation for {src}->{tgt} (backend={backend_used}, got {out!r}); "
+            f"showing source text instead: {text[:60]!r}"
         )
+        out = text
     else:
         _put_text_cache(src, tgt, text, out)
     return out, backend_used, False

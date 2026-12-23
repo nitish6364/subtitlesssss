@@ -109,12 +109,13 @@ class TestTranslationProxy(unittest.TestCase):
         self.assertTrue(hit)
 
     def test_gpu_translate_and_fallback_to_onnx(self):
-        # Mock GPU model and ONNX model
+        # Mock GPU model and ONNX model (outputs must be in the target script,
+        # otherwise translation_proxy's target-script validation rejects them)
         mock_gpu_model = MagicMock()
-        mock_gpu_model.translate.return_value = "GPU Translated Text"
+        mock_gpu_model.translate.return_value = "सुप्रभात आपका"
 
         mock_onnx_model = MagicMock()
-        mock_onnx_model.translate.return_value = "ONNX Fallback Text"
+        mock_onnx_model.translate.return_value = "वैकल्पिक अनुवाद पाठ"
 
         with tp._tr_lock:
             tp._model_cache[("torch1b", "ai4bharat/indictrans2-en-indic-1B")] = mock_gpu_model
@@ -123,7 +124,7 @@ class TestTranslationProxy(unittest.TestCase):
         # 1. Successful GPU translation
         with patch("torch.cuda.is_available", return_value=True):
             out, backend, hit = tp.translate_with_meta("Good morning", "en", "hi")
-            self.assertEqual(out, "GPU Translated Text")
+            self.assertEqual(out, "सुप्रभात आपका")
             self.assertEqual(backend, "torch1b")
             self.assertFalse(hit)
 
@@ -131,9 +132,20 @@ class TestTranslationProxy(unittest.TestCase):
         mock_gpu_model.translate.side_effect = RuntimeError("CUDA OOM simulated")
         with patch("torch.cuda.is_available", return_value=True):
             out2, backend2, hit2 = tp.translate_with_meta("A new sentence", "en", "hi")
-            self.assertEqual(out2, "ONNX Fallback Text")
+            self.assertEqual(out2, "वैकल्पिक अनुवाद पाठ")
             self.assertEqual(backend2, "onnx_fallback")
             self.assertFalse(hit2)
+
+        # 3. GPU returns a degenerate one-word answer -> falls back to ONNX
+        mock_gpu_model.translate.side_effect = None
+        mock_gpu_model.translate.return_value = "प्रकार"
+        with patch("torch.cuda.is_available", return_value=True):
+            out3, backend3, hit3 = tp.translate_with_meta(
+                "Action is the heartbeat of influence.", "en", "hi"
+            )
+            self.assertEqual(out3, "वैकल्पिक अनुवाद पाठ")
+            self.assertEqual(backend3, "onnx_fallback")
+            self.assertFalse(hit3)
 
     def test_model_cache_lru_eviction(self):
         m1 = MagicMock()
