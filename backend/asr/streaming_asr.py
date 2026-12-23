@@ -135,6 +135,15 @@ class StreamingASRManager:
         text = res.get("text", "").strip()
 
         if not text:
+            if res.get("error"):
+                return {
+                    "type": "final",
+                    "text": "",
+                    "start": round(start_time, 2),
+                    "end": round(start_time + len(segment_audio) / float(self.sample_rate), 2),
+                    "language": res.get("language", language),
+                    "error": res["error"],
+                }
             return None
 
         # Use detected language from ASR if available (important for translate auto-detect)

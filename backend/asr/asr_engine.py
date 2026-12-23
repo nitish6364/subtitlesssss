@@ -198,10 +198,11 @@ class OpenVINOASREngine(BaseASREngine):
         device: str = "CPU",
         language: str = "en",
         domain_hotwords: list = None,
+        compute_type: str = "int8",
     ):
         self.model_size = model_size
         self.device = device
-        self.compute_type = "int8"
+        self.compute_type = compute_type
         self.default_language = language
         self.domain_hotwords = domain_hotwords if domain_hotwords is not None else DEFAULT_DOMAIN_HOTWORDS
         self.model = None
@@ -225,7 +226,7 @@ class OpenVINOASREngine(BaseASREngine):
             self.model = WhisperModel(
                 target_model,
                 device=self.device.lower(),
-                compute_type="int8",
+                compute_type=self.compute_type,
                 cpu_threads=num_threads,
                 num_workers=1
             )

@@ -71,12 +71,12 @@ def load_indic_model():
     global _MODEL
     if _MODEL is not None:
         try:
-        import torch
-        if torch.cuda.is_available():
-            _MODEL = _MODEL.to("cuda")
-    except Exception:
-        pass
-    return _MODEL
+            import torch
+            if torch.cuda.is_available():
+                _MODEL = _MODEL.to("cuda")
+        except Exception:
+            pass
+        return _MODEL
 
     try:
         from transformers import AutoModel

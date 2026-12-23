@@ -637,6 +637,16 @@ class DesktopLiveSubtitlePipeline:
             self.last_detected_language = ev.get("language")
 
         if not ev or not ev.get("text"):
+            if ev and ev.get("error"):
+                err_msg = f"⚠️ ASR error: {ev['error']}"
+                logging.error(f"[ASR] Segment transcription failed: {ev['error']}")
+                if self.overlay:
+                    self.overlay.push_live_text(err_msg, is_final=True)
+                if self.subtitle_callback:
+                    try:
+                        self.subtitle_callback(err_msg, True)
+                    except Exception:
+                        pass
             return
 
         raw_text = ev["text"].strip()
