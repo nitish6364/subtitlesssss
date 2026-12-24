@@ -201,6 +201,10 @@ def _is_suspicious_output(text, res, tgt=None) -> bool:
 def translate_with_meta(text, src, tgt):
     """Translate text and return (translated_text, backend_name, cache_hit). Never raises."""
     global _pivot_logged
+    # Normalise 3-letter ISO codes (hin/kan/eng) to 2-letter (hi/kn/en) so the
+    # model repo + target-script guards always pick the right direction.
+    src = norm_lang(src) or src
+    tgt = norm_lang(tgt) or tgt
     if not text or not text.strip():
         return "", "none", False
 

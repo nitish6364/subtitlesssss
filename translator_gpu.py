@@ -165,8 +165,11 @@ if not logger.handlers:
 # Standard FLORES-200 language code mapping
 LANG_MAP = {
     "en": "eng_Latn",
+    "eng": "eng_Latn",
     "hi": "hin_Deva",
+    "hin": "hin_Deva",
     "kn": "kan_Knda",
+    "kan": "kan_Knda",
     "eng_Latn": "eng_Latn",
     "hin_Deva": "hin_Deva",
     "kan_Knda": "kan_Knda",
@@ -280,6 +283,14 @@ class IndicTrans2GPU:
         tr_beams = int(os.environ.get("TR_BEAMS", "2"))
         tr_max_ratio = float(os.environ.get("TR_MAX_RATIO", "1.5"))
 
+        # Force the decoder to start with the target language token so output is
+        # emitted in the target script (Indic targets only; never English).
+        tgt_lang_id = None
+        try:
+            tgt_lang_id = self.tokenizer._convert_token_to_id_with_added_vocabs(tgt_lang)
+        except Exception:
+            tgt_lang_id = None
+
         try:
             batch = self.ip.preprocess_batch([text], src_lang=src_lang, tgt_lang=tgt_lang)
             inputs = self.tokenizer(
@@ -297,9 +308,13 @@ class IndicTrans2GPU:
                 "use_cache": False,
                 "max_new_tokens": max_new_tokens,
                 "num_beams": tr_beams,
+                "repetition_penalty": 1.3,
+                "no_repeat_ngram_size": 3,
             }
             if tr_beams == 1:
                 gen_kwargs["do_sample"] = False
+            if tgt_lang_id and tgt_lang != "eng_Latn":
+                gen_kwargs["forced_bos_token_id"] = tgt_lang_id
 
             with torch.inference_mode():
                 generated_tokens = self.model.generate(**inputs, **gen_kwargs)
